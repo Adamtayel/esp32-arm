@@ -17,6 +17,8 @@ What it does:
     the base
   * /api/ask sends a yes/no question to a model running on this machine
     (Ollama) and returns its answer, which the page turns into a gesture
+  * /api/ik moves the gripper to a point (x, y, z in cm) using the inverse
+    kinematics in kin.py and the calibration saved in app_config.json
   * /api/transcribe turns a microphone recording into text with Whisper, also
     on this machine (optional: needs openai-whisper and ffmpeg)
 
@@ -31,6 +33,10 @@ HTTP API (JSON in, JSON out):
   POST /api/gesture   {"name": "yes" | "no"}
   POST /api/ask       {"question": "...", "act": false}   act=true also gestures
   POST /api/transcribe?lang=auto|ar|en    body = the recording, Content-Type audio/*
+  POST /api/ik        {"x": cm, "y": cm, "z": cm, "pitch": deg, "roll": deg, "dry": false,
+                       "model": "full" (5-DoF, default) or "3dof" (wrist fixed, pitch ignored)}
+                      dry=true only computes the angles, nothing moves
+  POST /api/calibrate {"joint": 0-4, "action": "reference" | "flip"}  or  {"action": "reset"}
 """
 
 import argparse
@@ -48,6 +54,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import kin
 from armlink import JOINTS, POSE_KEYS, ArmError, ArmOffline, HttpArm, SimArm
 
 HERE = Path(__file__).resolve().parent
@@ -66,6 +73,11 @@ DEFAULTS = {
     # Whisper model for the microphone: base (fastest), small, medium (best Arabic).
     # language: "" = detect, or "ar" / "en" to force one.
     "speech": {"model": "medium", "language": ""},
+    # Link lengths (cm), the servo calibration (see kin.py) and which way the
+    # elbow bends when both ways reach the point.
+    "kinematics": {"dims": dict(kin.DEFAULT_DIMS), "calibration": copy.deepcopy(kin.DEFAULT_CAL), "elbow": "up",
+                   # The 3-DoF model holds the wrist at these math angles: [pitch, roll].
+                   "fixed3": [0.0, 0.0]},
 }
 
 
@@ -119,6 +131,7 @@ class Controller:
         self.busy = None                # label of the running job
         self.online = False
         self.error = ""
+        self.exact = [None] * 6         # the angle we last asked each joint for, unrounded
 
     # ---- low level -------------------------------------------------------
 
@@ -174,7 +187,66 @@ class Controller:
             path = "/move?j=%d&a=%g" % (i, a)
         else:
             path = "/pose?" + "&".join("%s=%g" % (POSE_KEYS[i], a) for i, a in sorted(targets.items()))
-        return self._call(path, self._move_timeout(targets))
+        st = self._call(path, self._move_timeout(targets))
+        for i, a in targets.items():
+            self.exact[i] = a
+        return st
+
+    def precise(self):
+        """Servo angles, as exact as we know them.
+
+        The firmware reports whole degrees. Where its number matches what we
+        asked for, the unrounded request is the better value (half a degree at
+        the shoulder is about 2 mm at the gripper).
+        """
+        out = self._angles()
+        for i, a in enumerate(out):
+            e = self.exact[i]
+            if a is not None and e is not None and abs(e - a) <= 0.5 + 1e-9:
+                out[i] = e
+        return out
+
+    # ---- kinematics ------------------------------------------------------
+
+    def ik(self, x, y, z, pitch, roll, dry, model="full"):
+        """Gripper tip to (x, y, z). dry=True only works out the angles.
+
+        model "full" uses all five joints and honours pitch and roll. model
+        "3dof" uses base, shoulder and elbow only and holds the wrist still.
+        """
+        k = self.cfg["kinematics"]
+        if model == "3dof":
+            sol = kin.solve3(x, y, z, k["calibration"], k["dims"], k.get("elbow", "up"), tuple(k.get("fixed3", (0, 0))))
+        else:
+            sol = kin.solve(x, y, z, pitch, roll, k["calibration"], k["dims"], k.get("elbow", "up"))
+        if not dry:
+            self._run("ik", lambda: self._go(dict(enumerate(sol["servo"]))))
+        return sol
+
+    def calibrate(self, body):
+        k = self.cfg["kinematics"]
+        action = body.get("action")
+        if action == "reset":
+            k["calibration"] = copy.deepcopy(kin.DEFAULT_CAL)
+        elif action in ("reference", "flip"):
+            j = number(body, "joint", 0, 4, int)
+            if action == "flip":
+                kin.flip(k["calibration"], j)
+            else:
+                now = self.precise()[j]
+                if now is None:
+                    raise BadRequest("move the %s once first, so its servo angle is known" % JOINTS[j].lower())
+                kin.set_reference(k["calibration"], j, now)
+        else:
+            raise BadRequest("action must be reference, flip or reset")
+        save_config(self.cfg_path, self.cfg)
+
+    def kin_snapshot(self):
+        k = self.cfg["kinematics"]
+        return {"dims": k["dims"], "calibration": k["calibration"], "elbow": k.get("elbow", "up"),
+                "fixed3": k.get("fixed3", [0.0, 0.0]),
+                "reference": kin.REFERENCE, "reference_text": kin.REFERENCE_TEXT,
+                "tip": kin.tip_of(self.precise(), k["calibration"], k["dims"])}
 
     # ---- jobs ------------------------------------------------------------
 
@@ -492,7 +564,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _status(self):
         c = self.ctl
-        return {"arm": c.snapshot(), "ai": self.ai.snapshot(), "speech": self.speech.snapshot(), "joints": JOINTS,
+        return {"arm": c.snapshot(), "ai": self.ai.snapshot(), "speech": self.speech.snapshot(),
+                "kin": c.kin_snapshot(), "joints": JOINTS,
                 "home": c.cfg["home"], "gestures": c.cfg["gestures"]}
 
     def do_GET(self):
@@ -540,6 +613,8 @@ class Handler(BaseHTTPRequestHandler):
             out = self._route(self.path.split("?", 1)[0], body)
         except BadRequest as e:
             return self._send(400, {"error": str(e)})
+        except kin.Unreachable as e:
+            return self._send(422, {"error": str(e)})
         except Busy as e:
             return self._send(409, {"error": "the arm is busy (%s), try again in a moment" % e})
         except ArmOffline as e:
@@ -570,6 +645,16 @@ class Handler(BaseHTTPRequestHandler):
             c.speed(number(body, "v", 5, 180, int))
         elif route == "/api/gesture":
             c.gesture(str(body.get("name", "")))
+        elif route == "/api/ik":
+            x, y, z = (number(body, k, -60, 60) for k in ("x", "y", "z"))
+            pitch = number({"pitch": body.get("pitch", 0)}, "pitch", -180, 180)
+            roll = number({"roll": body.get("roll", 0)}, "roll", -90, 90)
+            model = body.get("model", "full")
+            if model not in ("full", "3dof"):
+                raise BadRequest("model must be full or 3dof")
+            return {"solution": c.ik(x, y, z, pitch, roll, bool(body.get("dry")), model)}
+        elif route == "/api/calibrate":
+            c.calibrate(body)
         elif route == "/api/ask":
             q = str(body.get("question", "")).strip()
             if not q:
@@ -609,6 +694,10 @@ def main():
     args = p.parse_args()
 
     cfg = load_config(args.config)
+    cal = cfg["kinematics"]["calibration"]
+    if len(cal) != 5 or any(c.get("direction") not in (1, -1) or "offset" not in c for c in cal):
+        raise SystemExit("%s: kinematics.calibration needs 5 entries like {\"offset\": 90, \"direction\": 1}"
+                         % args.config)
     arm = SimArm() if args.sim else HttpArm(args.arm or cfg["arm_urls"])
     Handler.ctl = Controller(arm, cfg, args.config)
     Handler.ai = LocalAI(cfg["ai"])

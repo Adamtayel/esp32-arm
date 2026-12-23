@@ -120,6 +120,28 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-radius:5px;padding
 .dial{fill:none;stroke:#2a333e;stroke-width:2}.needle{stroke:var(--acc);stroke-width:3;stroke-linecap:round}
 .actions{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:8px;margin-top:12px}
 .hint{margin:10px 2px 0;color:var(--mute);font-size:12.5px}
+.ghost{stroke:var(--acc);stroke-width:2;stroke-dasharray:5 5;stroke-linecap:round;fill:none;opacity:.9}
+.tgt{fill:none;stroke:var(--acc);stroke-width:1.5}
+.tipline{display:flex;gap:14px;flex-wrap:wrap;margin:9px 2px 0;font:12.5px var(--mono);color:var(--mute)}
+.tipline b{color:var(--text);font-weight:600}
+.goto{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#0c1015}
+.goto h3,.cal summary{margin:0;font-size:13px;font-weight:600;display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.goto h3 small,.cal summary small{font-weight:400;color:var(--mute);font-size:12px}
+.xyz{display:grid;grid-template-columns:repeat(4,1fr) auto;gap:8px;margin-top:10px;align-items:end}
+.xyz label{font:600 11px var(--mono);color:var(--mute);display:flex;flex-direction:column;gap:4px}
+.xyz input{width:100%;min-width:0;background:#10151b;border:1px solid var(--line);border-radius:9px;padding:9px 8px;outline:none;font:600 15px var(--mono);color:var(--text)}
+.xyz input:focus{border-color:var(--acc)}
+.xyz .btn{padding:9px 16px}
+#ik-note{margin-top:9px;font-size:12.5px;color:var(--mute);min-height:1.4em}
+#ik-note.bad{color:#ffb3ba}
+#ik-note code,.cal code{font-family:var(--mono);color:#aeb8c3}
+.cal{margin-top:12px;border:1px solid var(--line);border-radius:12px;padding:11px 12px;background:#0c1015}
+.cal summary{cursor:pointer}
+.cal p{margin:10px 0;color:var(--mute);font-size:12.5px}
+.calrow{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--line);font-size:13px}
+.calrow small{display:block;color:var(--mute);font-size:12px}
+.calrow .btn{padding:6px 11px;font-size:12.5px}
+.cal > .btn{margin-top:8px;padding:7px 12px;font-size:12.5px}
 .hint code{font-family:var(--mono);color:#aeb8c3}
 
 /* joints */
@@ -198,17 +220,21 @@ input[type=range]:focus-visible{box-shadow:0 0 0 3px rgba(255,138,61,.3)}
     </section>
 
     <section class="card stage">
-      <h2>Live pose <small id="pose-note">side view, schematic</small></h2>
+      <h2>Live pose <small id="pose-note">side view</small></h2>
       <svg id="side" viewBox="0 0 460 290" aria-label="Side view of the arm">
         <defs><pattern id="grid" width="23" height="23" patternUnits="userSpaceOnUse">
           <path d="M23 0H0V23" fill="none" stroke="#161d25" stroke-width="1"/></pattern></defs>
         <rect width="460" height="290" fill="url(#grid)"/>
         <line class="ground" x1="24" y1="262" x2="436" y2="262"/>
         <path class="basebody" d="M192 262v-12q0-8 8-8h60q8 0 8 8v12z"/>
+        <g id="ghost" style="display:none"><polyline id="gpath" class="ghost"/>
+          <circle id="gt" class="tgt" r="6"/><path id="gx" class="tgt"/></g>
         <line id="l1" class="link"/><line id="l2" class="link fore"/><line id="l3" class="link tool"/>
         <line id="jw1" class="jaw"/><line id="jw2" class="jaw"/>
         <circle id="c0" class="pivot" r="9"/><circle id="c1" class="pivot" r="7.5"/><circle id="c2" class="pivot" r="6"/>
       </svg>
+      <div class="tipline"><span>Gripper tip</span><span>X <b id="tip-x">-</b></span><span>Y <b id="tip-y">-</b></span>
+        <span>Z <b id="tip-z">-</b> cm</span><span>pitch <b id="tip-p">-</b></span></div>
       <div class="gauges">
         <div class="gauge"><svg viewBox="0 0 40 40"><circle class="dial" cx="20" cy="20" r="16"/><line id="g-base" class="needle" x1="20" y1="20" x2="20" y2="7"/></svg>
           <div><small>Base</small><b id="t-base">-</b></div></div>
@@ -217,12 +243,36 @@ input[type=range]:focus-visible{box-shadow:0 0 0 3px rgba(255,138,61,.3)}
         <div class="gauge"><svg viewBox="0 0 40 40"><line id="g-j1" class="needle" x1="14" y1="9" x2="14" y2="31"/><line id="g-j2" class="needle" x1="26" y1="9" x2="26" y2="31"/></svg>
           <div><small>Gripper</small><b id="t-grip">-</b></div></div>
       </div>
+      <div class="goto">
+        <h3>Move to a point <small>cm from the base centre: X forward, Y left, Z up</small></h3>
+        <div class="seg" id="ik-model" aria-label="Inverse kinematics model" style="margin-top:10px">
+          <button type="button" data-m="3dof" title="Base, shoulder and elbow do the work. The wrist is held still.">3-DoF</button>
+          <button type="button" data-m="full" class="on" title="All five joints. You also choose the pitch of the gripper.">Full, 5-DoF</button>
+        </div>
+        <div class="xyz">
+          <label>X<input type="number" id="ik-x" value="18" step="0.5"></label>
+          <label>Y<input type="number" id="ik-y" value="0" step="0.5"></label>
+          <label>Z<input type="number" id="ik-z" value="12" step="0.5"></label>
+          <label>PITCH °<input type="number" id="ik-p" value="30" step="5"></label>
+          <button class="btn primary" data-arm id="ik-go">Go</button>
+        </div>
+        <div id="ik-note"></div>
+      </div>
       <div class="actions">
         <button class="btn primary" data-arm id="home">Home <kbd style="border-color:#b9571a;background:transparent;color:#5a2a08">H</kbd></button>
         <button class="btn" data-arm id="set-home" title="The pose the arm is in right now becomes Home">Set as Home</button>
         <button class="btn" data-arm id="release" title="Cut power to every servo. The arm will drop under its own weight.">Release</button>
       </div>
       <p class="hint">Home pose: <code id="home-pose">-</code></p>
+      <details class="cal">
+        <summary>Calibration <small>make the picture match the real arm</small></summary>
+        <p>Do this once, one joint at a time. With the joint's slider, put the real arm in the pose written under
+          its name, then press <b>Set</b>. Then nudge the slider: if the picture moves the opposite way to the real
+          arm, press <b>Flip</b>. When every joint in the picture moves like the real one, "Move to a point" lands
+          where you ask.</p>
+        <div id="cal-list"></div>
+        <button class="btn" id="cal-reset">Reset to the default guess</button>
+      </details>
     </section>
 
     <section class="card joints">
@@ -241,7 +291,7 @@ input[type=range]:focus-visible{box-shadow:0 0 0 3px rgba(255,138,61,.3)}
 const $ = s => document.querySelector(s);
 const PINS = [25, 26, 27, 17, 5, 13];
 const LABEL = {'gesture:yes': 'nodding', 'gesture:no': 'shaking', home: 'going home', move: 'moving', pose: 'moving',
-               release: 'releasing', speed: 'setting speed', 'save home': 'saving'};
+               release: 'releasing', speed: 'setting speed', 'save home': 'saving', ik: 'moving to point'};
 let st = null;            // last /api/status
 let pending = 0;          // commands this page is waiting on
 let dragging = -1;        // slider the user is holding
@@ -291,6 +341,7 @@ function lock() {
   const off = !a || !a.online || !!a.busy || pending > 0;
   document.querySelectorAll('[data-arm]').forEach(e => e.disabled = off);
   $('#ask-btn').disabled = asking || !(st && st.ai.online);
+  if (!ikSol) $('#ik-go').disabled = true;
   const voice = st && st.speech, ready = voice && voice.state === 'ready';
   $('#mic').disabled = micState === 'work' || (!ready && micState !== 'rec');
   $('#mic').title = ready ? 'Speak your question (M). Click again to stop.' : voice ? (voice.error || 'The voice model is loading') : '';
@@ -299,8 +350,11 @@ function lock() {
 function pill(el, cls, text) { el.className = 'pill ' + cls; el.querySelector('em').textContent = text; }
 
 function apply(d) {
-  if (!sliders.length) buildJoints(d.joints);
+  const first = !sliders.length;
+  if (first) { buildJoints(d.joints); buildCal(d); }
   st = d;
+  if (first) ikPreview();
+  showKin(d.kin);
   const a = d.arm;
   if (!a.online) pill($('#pill-arm'), 'off', 'offline');
   else if (a.busy) pill($('#pill-arm'), 'busy', LABEL[a.busy] || a.busy);
@@ -340,28 +394,109 @@ function sync() {                                  // sliders and labels follow 
   if (s && dragging !== 'speed' && !st.arm.busy) { $('#speed').value = s.speed; fill($('#speed')); $('#speed-val').textContent = s.speed + '°/s'; }
 }
 
-/* ---------- preview: Azzaz servo map, lengths in cm (a2 12, a3 9), drawn at 7.5 px per cm ---------- */
-const K = 7.5, P0 = [230, 232], A2 = 12, A3 = 9, TOOL = 4.2;
+/* ---------- preview: servo angles -> math angles (calibration) -> picture, 7.5 px per cm ---------- */
+const K = 7.5, GROUND = 262, CX = 230;
+const DEF_KIN = {dims: {d1: 4, a2: 12, a3: 9, d5: 2.7}, calibration: [{offset: 90, direction: 1}, {offset: 180, direction: -1},
+                 {offset: 90, direction: 1}, {offset: 90, direction: 1}, {offset: 90, direction: 1}]};
+const kinNow = () => (st && st.kin) || DEF_KIN;
 const rad = d => d * Math.PI / 180;
+const theta = (servo, i) => { const c = kinNow().calibration[i]; return (servo - c.offset) / c.direction; };
+const step = (p, len, t) => [p[0] + len * K * Math.cos(t), p[1] - len * K * Math.sin(t)];
+function points(a) {                       // servo angles -> shoulder, elbow, wrist, tip on screen
+  const d = kinNow().dims;
+  const t2 = rad(theta(a[1], 1)), t3 = t2 + rad(theta(a[2], 2)), t4 = t3 + rad(theta(a[3], 3));
+  const p0 = [CX, GROUND - d.d1 * K], p1 = step(p0, d.a2, t2), p2 = step(p1, d.a3, t3);
+  return {p0, p1, p2, tip: step(p2, d.d5, t4), t4, d5: d.d5};
+}
 function setLine(id, p, q) { const e = $(id); e.setAttribute('x1', p[0]); e.setAttribute('y1', p[1]); e.setAttribute('x2', q[0]); e.setAttribute('y2', q[1]); }
 function draw() {
-  const [b, s, e, wp, wr, g] = vis;
-  const t2 = rad(180 - s), t3 = t2 + rad(e - 90), t4 = t3 + rad(wp - 90);
-  const step = (p, len, t) => [p[0] + len * K * Math.cos(t), p[1] - len * K * Math.sin(t)];
-  const p1 = step(P0, A2, t2), p2 = step(p1, A3, t3), p3 = step(p2, TOOL, t4);
-  setLine('#l1', P0, p1); setLine('#l2', p1, p2); setLine('#l3', p2, p3);
+  const [b, , , , wr, g] = vis;
+  const {p0, p1, p2, tip, t4, d5} = points(vis);
+  const palm = step(p2, d5 * .35, t4);                                   // jaws run from here to the tip
+  setLine('#l1', p0, p1); setLine('#l2', p1, p2); setLine('#l3', p2, palm);
   const gap = 3 + 9 * g / 180, nx = Math.sin(t4), ny = Math.cos(t4);      // jaws open with the gripper angle
-  const j = k => [[p3[0] + k * gap * nx, p3[1] + k * gap * ny], step([p3[0] + k * gap * nx, p3[1] + k * gap * ny], 2.2, t4)];
-  setLine('#jw1', ...j(1)); setLine('#jw2', ...j(-1));
-  [['#c0', P0], ['#c1', p1], ['#c2', p2]].forEach(([id, p]) => { $(id).setAttribute('cx', p[0]); $(id).setAttribute('cy', p[1]); });
+  const jaw = k => [[palm[0] + k * gap * nx, palm[1] + k * gap * ny], [tip[0] + k * gap * nx, tip[1] + k * gap * ny]];
+  setLine('#jw1', ...jaw(1)); setLine('#jw2', ...jaw(-1));
+  [['#c0', p0], ['#c1', p1], ['#c2', p2]].forEach(([id, p]) => { $(id).setAttribute('cx', p[0]); $(id).setAttribute('cy', p[1]); });
   $('#l1').classList.toggle('unknown', !seen[1]); $('#l2').classList.toggle('unknown', !seen[2]); $('#l3').classList.toggle('unknown', !seen[3]);
-  $('#g-base').setAttribute('transform', `rotate(${b - 90} 20 20)`);
-  $('#g-roll').setAttribute('transform', `rotate(${wr - 90} 20 20)`);
+  $('#g-base').setAttribute('transform', `rotate(${-theta(b, 0)} 20 20)`);       // seen from above, forward is up
+  $('#g-roll').setAttribute('transform', `rotate(${theta(wr, 4)} 20 20)`);
   const o = 3 + 7 * g / 180; $('#g-j1').setAttribute('x1', 20 - o); $('#g-j1').setAttribute('x2', 20 - o); $('#g-j2').setAttribute('x1', 20 + o); $('#g-j2').setAttribute('x2', 20 + o);
   $('#t-base').textContent = seen[0] ? Math.round(b) + '°' : '-';
   $('#t-roll').textContent = seen[4] ? Math.round(wr) + '°' : '-';
   $('#t-grip').textContent = seen[5] ? Math.round(g) + '°' : '-';
+  // dashed outline: where "Move to a point" would put the arm
+  $('#ghost').style.display = ikSol ? '' : 'none';
+  if (ikSol) {
+    const q = points(ikSol.servo), t = ikSol.tip, tx = CX + Math.hypot(t.x, t.y) * K, ty = GROUND - t.z * K;
+    $('#gpath').setAttribute('points', [q.p0, q.p1, q.p2, q.tip].map(p => p.join(',')).join(' '));
+    $('#gt').setAttribute('cx', tx); $('#gt').setAttribute('cy', ty);
+    $('#gx').setAttribute('d', `M${tx - 10} ${ty}H${tx + 10}M${tx} ${ty - 10}V${ty + 10}`);
+  }
 }
+
+/* ---------- move to a point (inverse kinematics, worked out by the server) ---------- */
+let ikSol = null, ikTimer = 0, ikSeq = 0;
+const ikIn = ['x', 'y', 'z', 'p'].map(k => $('#ik-' + k));
+let ikModel = localStorage.getItem('ikModel') === '3dof' ? '3dof' : 'full';
+function ikTarget() {
+  const [x, y, z, p] = ikIn.map(e => parseFloat(e.value));
+  return ikModel === '3dof' ? {x, y, z, model: '3dof'} : {x, y, z, pitch: p, model: 'full'};
+}
+function setModel(m) {
+  ikModel = m; localStorage.setItem('ikModel', m);
+  document.querySelectorAll('#ik-model button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+  $('#ik-p').disabled = m === '3dof';              // in the 3-DoF model the pitch is a result, not an input
+  $('#ik-p').parentElement.style.opacity = m === '3dof' ? .45 : 1;
+  if (st) ikPreview();
+}
+document.querySelectorAll('#ik-model button').forEach(b => b.addEventListener('click', () => setModel(b.dataset.m)));
+setModel(ikModel);
+function ikNote(html, bad) { const n = $('#ik-note'); n.innerHTML = html; n.classList.toggle('bad', !!bad); }
+async function ikPreview() {
+  const t = ikTarget(), seq = ++ikSeq;
+  if (Object.values(t).some(v => typeof v === 'number' && !isFinite(v))) { ikSol = null; ikNote('Fill in X, Y, Z and pitch.', true); return lock(); }
+  try {
+    const r = await api('/api/ik', {...t, dry: true});
+    if (seq !== ikSeq) return;
+    ikSol = r.solution;
+    const sv = ikSol.servo;
+    ikNote(ikSol.model === '3dof'
+      ? `Reachable with 3 joints, elbow ${ikSol.elbow}. Servos: <code>base ${sv[0]} · shoulder ${sv[1]} · elbow ${sv[2]}</code>. Wrist held at <code>${sv[3]}</code>, so the pitch comes out as <code>${Math.round(ikSol.tip.pitch)}°</code>.`
+      : `Reachable, elbow ${ikSol.elbow}. Servos: <code>base ${sv[0]} · shoulder ${sv[1]} · elbow ${sv[2]} · wrist ${sv[3]}</code>`);
+  } catch (e) {
+    if (seq !== ikSeq) return;
+    ikSol = null; const n = $('#ik-note'); n.textContent = 'Cannot go there: ' + e.message + '.'; n.classList.add('bad');
+  }
+  lock();
+}
+ikIn.forEach(e => {
+  e.addEventListener('input', () => { clearTimeout(ikTimer); ikTimer = setTimeout(ikPreview, 200); });
+  e.addEventListener('keydown', ev => { if (ev.key === 'Enter' && !$('#ik-go').disabled) $('#ik-go').click(); });
+});
+$('#ik-go').addEventListener('click', () => cmd('/api/ik', ikTarget()).catch(() => {}));
+
+/* ---------- calibration ---------- */
+function buildCal(d) {
+  d.kin.reference_text.forEach((txt, i) => {
+    $('#cal-list').insertAdjacentHTML('beforeend', `<div class="calrow"><div>${d.joints[i]} <code id="calv${i}"></code><small>${txt}</small></div>
+      <button class="btn" data-cal="reference" data-j="${i}" title="The real joint is in this pose right now">Set</button>
+      <button class="btn" data-cal="flip" data-j="${i}" title="The picture moves the wrong way">Flip</button></div>`);
+  });
+  document.querySelectorAll('[data-cal]').forEach(b => b.addEventListener('click', () => calibrate({joint: +b.dataset.j, action: b.dataset.cal})));
+  $('#cal-reset').addEventListener('click', () => calibrate({action: 'reset'}));
+}
+async function calibrate(body) {
+  try { apply(await api('/api/calibrate', body)); ikPreview(); toast('Calibration saved'); }
+  catch (e) { toast(e.message); }
+}
+function showKin(k) {
+  k.calibration.forEach((c, i) => $('#calv' + i).textContent = `servo = ${c.offset} ${c.direction > 0 ? '+' : '-'} θ`);
+  const t = k.tip, f = v => t ? v.toFixed(1) : '-';
+  $('#tip-x').textContent = f(t && t.x); $('#tip-y').textContent = f(t && t.y); $('#tip-z').textContent = f(t && t.z);
+  $('#tip-p').textContent = t ? Math.round(t.pitch) + '°' : '-';
+}
+
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(.1, (now - last) / 1000); last = now;

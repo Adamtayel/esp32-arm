@@ -21,6 +21,8 @@ laptop is usually joined to the arm's own WiFi network, which has none.
 | `arm/main.py` | Firmware. WiFi, a small HTTP API, eased servo motion. Runs at boot. |
 | `arm/app/server.py` | Arm Studio, the app. Python 3 standard library only (the microphone is an optional extra). |
 | `arm/app/static/index.html` | The app's page (one file, no CDN, works offline). |
+| `arm/app/kin.py` | Forward kinematics, the two inverse kinematics models (3-DoF and complete 5-DoF), and the servo calibration. |
+| `arm/app/ik_demo.py` | Proves both IK models by simulation: IK, then FK, then the miss distance. |
 | `arm/app/armlink.py` | The link to the arm, real (`HttpArm`) and simulated (`SimArm`). |
 | `arm/app/fake_arm.py`, `test_app.py` | A fake arm on HTTP and an end-to-end test. |
 | `arm/KINEMATICS.md`, `arm/ik_check.py` | FK and IK equations, with a round-trip check. |
@@ -123,8 +125,11 @@ The page has:
   becomes Home, saved in `app_config.json`), and **Release**.
 - A slider per joint, with its pin, its angle, and whether it is holding or
   limp, plus a speed slider.
-- A live side view. It uses the servo map from `KINEMATICS.md`, which is not
-  calibrated on the real arm yet, so treat it as a sketch.
+- **Move to a point.** Type X, Y, Z in cm and a pitch, press Go, and the
+  gripper tip goes there (inverse kinematics, see below).
+- A live side view and the gripper tip position, worked out from the servo
+  angles through the calibration. Until the arm is calibrated, treat both as
+  a sketch.
 
 ### Gestures
 
@@ -151,6 +156,85 @@ reply constrained to `{"answer": "yes" | "no", "say": "..."}`, so the answer
 is always one of the two. To force a model: `{"ai": {"model": "llama3:latest"}}`
 in `app_config.json`. If Ollama is not running the page says so and the
 gesture buttons still work.
+
+### Move to a point (inverse kinematics)
+
+The origin is the centre of the base on the table: X forward, Y to the left,
+Z up, all in cm. Pitch is the angle of the gripper against the horizon
+(0 is level, negative points down). As you type, the page shows a dashed
+outline of where the arm would end up and the servo angles it would use, or
+the reason it cannot go there. Nothing moves until you press Go.
+
+The equations are in `arm/KINEMATICS.md` and the code in `arm/app/kin.py`.
+Three things it does that the original Arduino firmware did not:
+
+- It **never clamps** a servo angle to make it fit. A clamped angle is a
+  wrong position, so a pose that needs a servo outside 0 to 180 is refused
+  with the reason.
+- It refuses poses that put the elbow, wrist or gripper below the table.
+- It keeps fractions of a degree instead of truncating them.
+
+If the elbow-up solution does not fit, it tries elbow-down before giving up.
+
+### Two IK models
+
+The switch above the X, Y, Z boxes picks the model. They are two separate
+functions in `kin.py`.
+
+| | Basic model, 3-DoF | Complete model, 5-DoF |
+|---|---|---|
+| Functions | `ik3`, `solve3` | `ik`, `solve` |
+| Joints solved | base, shoulder, elbow | base, shoulder, elbow, wrist pitch, wrist roll |
+| Other joints | wrist pitch and wrist roll are constants (`kinematics.fixed3`, default 0 and 0) | none |
+| You choose | X, Y, Z | X, Y, Z, pitch, roll |
+| Pitch of the gripper | a result: θ2 + θ3 + the fixed wrist angle | an input |
+
+The sixth servo is the gripper. It only opens and closes, it does not move
+the tip, so it is in neither model.
+
+In the 3-DoF model the forearm and the gripper act as one rigid link from
+the elbow to the tip, so the arm becomes a two-link arm on a turntable. The
+derivation is in `arm/KINEMATICS.md`.
+
+Proof by simulation, no arm needed:
+
+```bash
+cd arm/app
+python3 ik_demo.py          # or: ik_demo.py 3dof   /   ik_demo.py full
+```
+
+For each target it runs the model, feeds the joint angles into the forward
+kinematics (the simulated arm) and prints how far the simulated tip is from
+the target. Result on 2026-12-23: worst miss 7.7e-15 cm for the 3-DoF model
+and 6.6e-15 cm for the complete one, over 7 targets and a 51-point straight
+line each. `python3 server.py --sim` shows the same thing moving in the page.
+
+### Calibration
+
+The equations use math angles (shoulder 0 means the upper arm is level, elbow
+0 means the forearm continues the upper arm). A servo is told a number from
+0 to 180. One line per joint links them:
+
+```
+servo = offset + direction * angle        direction is +1 or -1
+```
+
+The app starts with the map from the Arduino firmware, which is a guess. To
+measure the real one, open **Calibration** in the page and, one joint at a
+time:
+
+1. With the joint's slider, put the real joint in its reference pose. All
+   five together make the arm stand straight up like a pole, facing forward:
+   base straight ahead, upper arm straight up, forearm in line with it,
+   gripper in line with the forearm, gripper not rolled.
+2. Press **Set**. The picture of that joint snaps to the reference pose.
+3. Nudge the slider. If the picture moves the opposite way to the real arm,
+   press **Flip**.
+
+When every joint in the picture moves like the real one, Move to a point
+lands where you ask. The result is saved in `app_config.json` under
+`kinematics`, next to the link lengths (`dims`), which you should also
+measure on your own arm.
 
 ### The microphone
 
@@ -200,6 +284,8 @@ JSON in, JSON out. Every reply also carries the full status.
 | `POST /api/speed` | `{"v": 5-180}` |
 | `POST /api/gesture` | `{"name": "yes" or "no"}` |
 | `POST /api/ask` | `{"question": "...", "act": true}` (`act` also runs the gesture) |
+| `POST /api/ik` | `{"x": 18, "y": 0, "z": 12, "pitch": 30, "roll": 0, "model": "full", "dry": false}`; `model` is `full` or `3dof` (pitch and roll ignored); `dry` only computes; `422` if the point cannot be reached |
+| `POST /api/calibrate` | `{"joint": 0-4, "action": "reference" or "flip"}` or `{"action": "reset"}` |
 | `POST /api/transcribe?lang=auto\|ar\|en` | the recording itself, `Content-Type: audio/webm` or `audio/mp4`; replies `{"text": "...", "language": "ar"}` |
 
 ```bash
@@ -213,16 +299,18 @@ The arm does one thing at a time. A command sent while it is moving gets
 
 ```bash
 cd arm/app
-python3 test_app.py            # 25 checks against a fake arm
+python3 test_app.py            # 56 checks: the kinematics, then the app against a fake arm
 python3 test_app.py --ai       # plus 4 that ask the local model
 python3 test_app.py --speech   # plus 5 that transcribe speech (macOS: uses `say`)
 ```
 
 The test starts a fake arm and the app on free ports and checks the exact
-requests the arm receives for each gesture, the Home logic, input limits,
-the busy rule and what happens when the arm disappears.
+requests the arm receives for each gesture and each IK move, the Home logic,
+the calibration, input limits, the busy rule and what happens when the arm
+disappears. The kinematics checks run IK then FK on thousands of random
+poses for both models (worst error 1e-13 cm).
 
-Result on 2026-12-23: 34 of 34 passed with both flags, with `llama3:latest`
+Result on 2026-12-23: 65 of 65 passed with both flags, with `llama3:latest`
 answering in about 1 second once loaded (about 6 seconds for the first
 question). The microphone button was also exercised in a browser with a
 synthetic Arabic clip fed in place of the microphone.
@@ -233,15 +321,19 @@ were exercised on the real arm from a phone.
 
 `arm/KINEMATICS.md` has the forward and inverse kinematics (link lengths
 d1 = 4, a2 = 12, a3 = 9, d5 = 2.7 cm). The IK comes from the "Azzaz v21"
-Arduino firmware written by a friend of the author; `arm/ik_check.py` is a
-Python port with FK added and a round-trip test. One known problem: the elbow
-servo map in that firmware clamps the elbow-up solution, so 6 of 8 test
-points land in the wrong place. It needs a calibration on the real arm before
-the app can move by X, Y, Z.
+Arduino firmware written by a friend of the author. `arm/app/kin.py` is the
+version the app uses, with FK, both elbow solutions, a separate 3-DoF
+model, the calibration and the safety checks added. `arm/ik_check.py` is the earlier study that showed
+the problem in the original: its elbow map clamps the elbow-up solution, so
+6 of 8 test points landed in the wrong place, the worst by 9.5 cm.
 
 ## Known limits
 
 - The app and the arm must be on the same network, and the arm's own network
   has no internet. That is why the model is local.
 - The firmware cannot stop a move halfway.
-- The preview and the IK are not calibrated to the real arm.
+- **The arm has not been calibrated yet**, so Move to a point is correct in
+  the maths and on the simulated arm, and unproven on the real one. Do the
+  calibration above first.
+- With the firmware in `LOW_POWER` mode the joints move one after another, so
+  the gripper does not travel in a straight line to the point.
