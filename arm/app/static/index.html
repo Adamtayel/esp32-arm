@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Arm Studio</title>
+<style>
+:root{
+  --bg:#090b0e; --panel:#10141a; --panel2:#151a21; --line:#212933; --text:#e9eef3; --mute:#7f8b99;
+  --acc:#ff8a3d; --acc2:#ffb27a; --yes:#3ddc97; --no:#ff5d6c; --warn:#f5c04a;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);
+  font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+body{min-height:100vh;background:
+  radial-gradient(900px 500px at 85% -10%,rgba(255,138,61,.10),transparent 60%),
+  radial-gradient(700px 500px at -5% 110%,rgba(61,220,151,.06),transparent 60%),var(--bg)}
+button,input{font:inherit;color:inherit}
+.wrap{max-width:1320px;margin:0 auto;padding:18px 22px 32px}
+
+/* header */
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px}
+.mark{width:40px;height:40px;border-radius:11px;background:linear-gradient(145deg,#ff9b55,#f06a1d);display:grid;place-items:center;
+  box-shadow:0 6px 22px rgba(255,138,61,.28)}
+.brand h1{margin:0;font-size:19px;letter-spacing:-.01em;font-weight:650}
+.brand span{color:var(--mute);font-size:12.5px;letter-spacing:.04em;text-transform:uppercase}
+.pills{display:flex;gap:8px;flex-wrap:wrap}
+.pill{display:flex;align-items:center;gap:8px;padding:7px 12px;border:1px solid var(--line);border-radius:99px;background:var(--panel);font-size:13px}
+.pill i{width:8px;height:8px;border-radius:50%;background:#56616e;flex:none}
+.pill b{font-weight:600}.pill em{font-style:normal;color:var(--mute)}
+.pill.on i{background:var(--yes);box-shadow:0 0 0 4px rgba(61,220,151,.14)}
+.pill.sim i{background:var(--warn);box-shadow:0 0 0 4px rgba(245,192,74,.14)}
+.pill.busy i{background:var(--acc);animation:blink .8s infinite}
+.pill.off i{background:var(--no)}
+@keyframes blink{50%{opacity:.25}}
+
+.banner{display:none;margin-bottom:14px;padding:11px 14px;border:1px solid rgba(255,93,108,.35);background:rgba(255,93,108,.08);
+  border-radius:12px;color:#ffc4ca;font-size:13.5px}
+.banner.show{display:block}
+
+/* layout */
+main{display:grid;grid-template-columns:minmax(300px,1fr) minmax(360px,1.25fr) minmax(300px,1fr);gap:16px;align-items:start}
+@media(max-width:1080px){main{grid-template-columns:1fr 1fr}.ask{grid-column:1/-1}}
+@media(max-width:720px){main{grid-template-columns:1fr}.wrap{padding:14px}}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:16px;padding:18px}
+.card h2{margin:0 0 14px;font-size:12px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--mute);
+  display:flex;justify-content:space-between;align-items:center}
+.card h2 small{letter-spacing:0;text-transform:none;font-weight:400;font-size:12px}
+
+/* buttons */
+.btn{border:1px solid var(--line);background:#1a2028;border-radius:11px;padding:11px 14px;font-weight:600;cursor:pointer;
+  transition:transform .08s,background .15s,border-color .15s,opacity .15s;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.btn:hover:not(:disabled){background:#212833;border-color:#2e3845}
+.btn:active:not(:disabled){transform:scale(.97)}
+.btn:disabled{opacity:.38;cursor:not-allowed}
+.btn.primary{background:linear-gradient(180deg,#ff9651,#f37424);border-color:#f37424;color:#1b0e04}
+.btn.primary:hover:not(:disabled){background:linear-gradient(180deg,#ffa468,#f8823a)}
+.btn.yes{border-color:rgba(61,220,151,.4);color:var(--yes)}.btn.yes:hover:not(:disabled){background:rgba(61,220,151,.1)}
+.btn.no{border-color:rgba(255,93,108,.4);color:var(--no)}.btn.no:hover:not(:disabled){background:rgba(255,93,108,.1)}
+kbd{font:11px var(--mono);border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:var(--mute);background:#0d1116}
+
+/* ask */
+#ask-form{display:flex;gap:8px}
+#q{flex:1;min-width:0;background:#0c1015;border:1px solid var(--line);border-radius:11px;padding:12px 14px;outline:none;font-size:16px}
+#q:focus{border-color:var(--acc);box-shadow:0 0 0 3px rgba(255,138,61,.15)}
+#q::placeholder{color:#55606c}
+.answer{margin:14px 0;border:1px solid var(--line);border-radius:14px;padding:20px 16px;text-align:center;min-height:168px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:#0c1015;transition:border-color .25s,background .25s}
+.verdict{font-size:54px;font-weight:800;letter-spacing:-.03em;line-height:1;color:#39424d}
+.say{margin:4px 0 0;font-size:17px;min-height:1.4em}
+.meta{color:var(--mute);font-size:12px;font-family:var(--mono)}
+.answer.yes{border-color:rgba(61,220,151,.45);background:radial-gradient(260px 140px at 50% 0,rgba(61,220,151,.14),transparent),#0c1015}
+.answer.yes .verdict{color:var(--yes);animation:pop .45s cubic-bezier(.2,1.6,.4,1)}
+.answer.no{border-color:rgba(255,93,108,.45);background:radial-gradient(260px 140px at 50% 0,rgba(255,93,108,.14),transparent),#0c1015}
+.answer.no .verdict{color:var(--no);animation:pop .45s cubic-bezier(.2,1.6,.4,1)}
+.answer.error .verdict{font-size:22px;color:var(--warn)}
+.answer.thinking .verdict{font-size:22px;color:var(--acc2);animation:blink 1.1s infinite}
+@keyframes pop{from{transform:scale(.6);opacity:0}}
+.gestures{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#history{list-style:none;margin:14px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+#history li{display:flex;justify-content:space-between;gap:10px;align-items:center;font-size:13.5px;color:var(--mute);
+  border-top:1px solid var(--line);padding-top:7px}
+#history span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#history b{font:600 11px var(--mono);padding:2px 7px;border-radius:6px;flex:none}
+#history b.yes{color:var(--yes);background:rgba(61,220,151,.12)}#history b.no{color:var(--no);background:rgba(255,93,108,.12)}
+
+/* stage */
+.stage svg#side{display:block;width:100%;height:auto;border-radius:12px;border:1px solid var(--line);background:#0b0f14}
+.ground{stroke:#2a333e;stroke-width:2}
+.basebody{fill:#1c232c;stroke:#313b47;stroke-width:1.5}
+.link{stroke:#c9d1da;stroke-width:15;stroke-linecap:round}
+.link.fore{stroke:#aab4bf;stroke-width:12}
+.link.tool{stroke:#8c97a3;stroke-width:8}
+.jaw{stroke:var(--acc);stroke-width:4;stroke-linecap:round}
+.pivot{fill:#0b0f14;stroke:var(--acc);stroke-width:3}
+.unknown{opacity:.3}
+.gauges{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.gauge{border:1px solid var(--line);border-radius:12px;padding:9px 10px;display:flex;align-items:center;gap:10px;background:#0c1015}
+.gauge svg{width:38px;height:38px;flex:none}
+.gauge div{line-height:1.2}.gauge small{display:block;color:var(--mute);font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+.gauge b{font:600 15px var(--mono)}
+.dial{fill:none;stroke:#2a333e;stroke-width:2}.needle{stroke:var(--acc);stroke-width:3;stroke-linecap:round}
+.actions{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:8px;margin-top:12px}
+.hint{margin:10px 2px 0;color:var(--mute);font-size:12.5px}
+.hint code{font-family:var(--mono);color:#aeb8c3}
+
+/* joints */
+.joint{padding:11px 0;border-top:1px solid var(--line)}
+.joint:first-of-type{border-top:0;padding-top:0}
+.jrow{display:flex;align-items:center;gap:8px;margin-bottom:9px}
+.jrow .n{font:600 11px var(--mono);color:var(--acc);width:16px}
+.jrow .name{font-weight:600;flex:1}
+.jrow .pin{font:11px var(--mono);color:#55606c}
+.tag{font:600 10.5px var(--mono);padding:2px 7px;border-radius:6px;text-transform:uppercase;letter-spacing:.04em;background:#1a2028;color:var(--mute)}
+.tag.hold{color:var(--yes);background:rgba(61,220,151,.1)}
+.tag.limp{color:var(--warn);background:rgba(245,192,74,.1)}
+.val{font:600 15px var(--mono);min-width:46px;text-align:right}
+.track{position:relative}
+.track{padding-bottom:7px}
+.track .homemark{position:absolute;top:22px;width:2px;height:5px;background:#6b7785;border-radius:1px;transform:translateX(-1px);pointer-events:none}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:6px;border-radius:99px;outline:none;margin:6px 0;cursor:pointer;
+  background:linear-gradient(90deg,var(--acc) var(--p,50%),#232b35 var(--p,50%))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:#fff;border:4px solid var(--acc);
+  box-shadow:0 2px 8px rgba(0,0,0,.5)}
+input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:#fff;border:4px solid var(--acc)}
+input[type=range]:disabled{opacity:.4;cursor:not-allowed}
+input[type=range]:focus-visible{box-shadow:0 0 0 3px rgba(255,138,61,.3)}
+.speed{margin-top:6px;padding-top:12px;border-top:1px solid var(--line)}
+
+#toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,20px);background:#1d242d;border:1px solid #33404d;border-radius:11px;
+  padding:10px 16px;font-size:14px;opacity:0;pointer-events:none;transition:.25s;max-width:min(560px,92vw);box-shadow:0 12px 40px rgba(0,0,0,.5)}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="mark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#1b0e04" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 20h9M8 20v-4l5-6 4 2"/><circle cx="13" cy="10" r="1.6"/><path d="M17 12l2.5-3M17 12l3.2 1"/></svg></div>
+      <div><h1>Arm Studio</h1><span>6-DOF arm · ESP32</span></div>
+    </div>
+    <div class="pills">
+      <div class="pill" id="pill-arm"><i></i><b>Arm</b><em>connecting</em></div>
+      <div class="pill" id="pill-ai"><i></i><b>Local AI</b><em>checking</em></div>
+    </div>
+  </header>
+
+  <div class="banner" id="banner"></div>
+
+  <main>
+    <section class="card ask">
+      <h2>Ask the arm <small>it nods for yes, shakes for no</small></h2>
+      <form id="ask-form" autocomplete="off">
+        <input id="q" dir="auto" placeholder="Ask a yes/no question   هو انت حلو؟" maxlength="300">
+        <button class="btn primary" id="ask-btn">Ask</button>
+      </form>
+      <div class="answer" id="answer">
+        <div class="verdict" id="verdict">?</div>
+        <p class="say" id="say" dir="auto">The answer shows up here.</p>
+        <div class="meta" id="meta"></div>
+      </div>
+      <div class="gestures">
+        <button class="btn yes" data-arm data-gesture="yes">Nod "yes" <kbd>Y</kbd></button>
+        <button class="btn no" data-arm data-gesture="no">Shake "no" <kbd>N</kbd></button>
+      </div>
+      <ul id="history"></ul>
+    </section>
+
+    <section class="card stage">
+      <h2>Live pose <small id="pose-note">side view, schematic</small></h2>
+      <svg id="side" viewBox="0 0 460 290" aria-label="Side view of the arm">
+        <defs><pattern id="grid" width="23" height="23" patternUnits="userSpaceOnUse">
+          <path d="M23 0H0V23" fill="none" stroke="#161d25" stroke-width="1"/></pattern></defs>
+        <rect width="460" height="290" fill="url(#grid)"/>
+        <line class="ground" x1="24" y1="262" x2="436" y2="262"/>
+        <path class="basebody" d="M192 262v-12q0-8 8-8h60q8 0 8 8v12z"/>
+        <line id="l1" class="link"/><line id="l2" class="link fore"/><line id="l3" class="link tool"/>
+        <line id="jw1" class="jaw"/><line id="jw2" class="jaw"/>
+        <circle id="c0" class="pivot" r="9"/><circle id="c1" class="pivot" r="7.5"/><circle id="c2" class="pivot" r="6"/>
+      </svg>
+      <div class="gauges">
+        <div class="gauge"><svg viewBox="0 0 40 40"><circle class="dial" cx="20" cy="20" r="16"/><line id="g-base" class="needle" x1="20" y1="20" x2="20" y2="7"/></svg>
+          <div><small>Base</small><b id="t-base">-</b></div></div>
+        <div class="gauge"><svg viewBox="0 0 40 40"><circle class="dial" cx="20" cy="20" r="16"/><line id="g-roll" class="needle" x1="8" y1="20" x2="32" y2="20"/></svg>
+          <div><small>Wrist roll</small><b id="t-roll">-</b></div></div>
+        <div class="gauge"><svg viewBox="0 0 40 40"><line id="g-j1" class="needle" x1="14" y1="9" x2="14" y2="31"/><line id="g-j2" class="needle" x1="26" y1="9" x2="26" y2="31"/></svg>
+          <div><small>Gripper</small><b id="t-grip">-</b></div></div>
+      </div>
+      <div class="actions">
+        <button class="btn primary" data-arm id="home">Home <kbd style="border-color:#b9571a;background:transparent;color:#5a2a08">H</kbd></button>
+        <button class="btn" data-arm id="set-home" title="The pose the arm is in right now becomes Home">Set as Home</button>
+        <button class="btn" data-arm id="release" title="Cut power to every servo. The arm will drop under its own weight.">Release</button>
+      </div>
+      <p class="hint">Home pose: <code id="home-pose">-</code></p>
+    </section>
+
+    <section class="card joints">
+      <h2>Joints <small>drag, then let go to move</small></h2>
+      <div id="joint-list"></div>
+      <div class="speed">
+        <div class="jrow"><span class="name">Speed</span><span class="val" id="speed-val">-</span></div>
+        <input type="range" id="speed" data-arm min="10" max="120" step="5" value="20">
+      </div>
+    </section>
+  </main>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const PINS = [25, 26, 27, 17, 5, 13];
+const LABEL = {'gesture:yes': 'nodding', 'gesture:no': 'shaking', home: 'going home', move: 'moving', pose: 'moving',
+               release: 'releasing', speed: 'setting speed', 'save home': 'saving'};
+let st = null;            // last /api/status
+let pending = 0;          // commands this page is waiting on
+let dragging = -1;        // slider the user is holding
+let asking = false;
+const vis = [90, 90, 90, 90, 90, 90];     // angles the preview is showing right now
+const seen = [false, false, false, false, false, false];
+const sliders = [];
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? undefined :
+    {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || r.statusText);
+  return d;
+}
+
+async function cmd(path, body = {}) {          // a command that moves the arm
+  pending++; lock();
+  try { const d = await api(path, body); apply(d); return d; }
+  catch (e) { toast(e.message); throw e; }
+  finally { pending--; lock(); }
+}
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 4200);
+}
+
+function fill(s) { s.style.setProperty('--p', (100 * (s.value - s.min) / (s.max - s.min)) + '%'); }
+
+function buildJoints(names) {
+  const list = $('#joint-list');
+  names.forEach((name, i) => {
+    list.insertAdjacentHTML('beforeend', `<div class="joint">
+      <div class="jrow"><span class="n">${i + 1}</span><span class="name">${name}</span><span class="pin">D${PINS[i]}</span>
+        <span class="tag" id="tag${i}">unknown</span><span class="val" id="val${i}">-</span></div>
+      <div class="track"><input type="range" data-arm id="s${i}" min="0" max="180" value="90"><i class="homemark" id="hm${i}"></i></div></div>`);
+    const s = $('#s' + i); sliders[i] = s; fill(s);
+    s.addEventListener('input', () => { dragging = i; fill(s); $('#val' + i).textContent = s.value + '°'; });
+    s.addEventListener('change', () => { dragging = -1; cmd('/api/move', {j: i, a: +s.value}).catch(() => sync()); });
+  });
+}
+
+function lock() {
+  const a = st && st.arm;
+  const off = !a || !a.online || !!a.busy || pending > 0;
+  document.querySelectorAll('[data-arm]').forEach(e => e.disabled = off);
+  $('#ask-btn').disabled = asking || !(st && st.ai.online);
+}
+
+function pill(el, cls, text) { el.className = 'pill ' + cls; el.querySelector('em').textContent = text; }
+
+function apply(d) {
+  if (!sliders.length) buildJoints(d.joints);
+  st = d;
+  const a = d.arm;
+  if (!a.online) pill($('#pill-arm'), 'off', 'offline');
+  else if (a.busy) pill($('#pill-arm'), 'busy', LABEL[a.busy] || a.busy);
+  else if (a.mode === 'sim') pill($('#pill-arm'), 'sim', 'simulation');
+  else pill($('#pill-arm'), 'on', (a.url || '').replace('http://', ''));
+  pill($('#pill-ai'), d.ai.online ? 'on' : 'off', d.ai.online ? (d.ai.model || 'no model') : 'offline');
+
+  const b = $('#banner');
+  if (!a.online) {
+    b.textContent = 'The arm is not answering. Power it, join its WiFi network (ARM-ESP32) on this computer, and the app reconnects by itself.';
+    b.title = a.error || ''; b.classList.add('show');
+  } else b.classList.remove('show');
+
+  sync();
+  $('#home-pose').textContent = d.home.join(' · ');
+  d.home.forEach((h, i) => $('#hm' + i).style.left = `calc(9px + (100% - 18px) * ${h / 180})`);
+  lock();
+}
+
+function sync() {                                  // sliders and labels follow the arm
+  const s = st && st.arm.state;
+  for (let i = 0; i < sliders.length; i++) {
+    const ang = s ? s.angle[i] : null, on = s ? s.powered[i] : false;
+    const tag = $('#tag' + i);
+    tag.textContent = ang == null ? 'unknown' : on ? 'holding' : 'limp';
+    tag.className = 'tag' + (ang == null ? '' : on ? ' hold' : ' limp');
+    if (dragging !== i) {
+      $('#val' + i).textContent = ang == null ? '-' : ang + '°';
+      if (ang != null && pending === 0) { sliders[i].value = ang; fill(sliders[i]); }
+    }
+  }
+  if (s && dragging !== 'speed' && !st.arm.busy) {      // a gesture borrows the speed for a moment, do not show that $('#speed').value = s.speed; fill($('#speed')); $('#speed-val').textContent = s.speed + '°/s'; }
+}
+
+/* ---------- preview: Azzaz servo map, lengths in cm (a2 12, a3 9), drawn at 7.5 px per cm ---------- */
+const K = 7.5, P0 = [230, 232], A2 = 12, A3 = 9, TOOL = 4.2;
+const rad = d => d * Math.PI / 180;
+function setLine(id, p, q) { const e = $(id); e.setAttribute('x1', p[0]); e.setAttribute('y1', p[1]); e.setAttribute('x2', q[0]); e.setAttribute('y2', q[1]); }
+function draw() {
+  const [b, s, e, wp, wr, g] = vis;
+  const t2 = rad(180 - s), t3 = t2 + rad(e - 90), t4 = t3 + rad(wp - 90);
+  const step = (p, len, t) => [p[0] + len * K * Math.cos(t), p[1] - len * K * Math.sin(t)];
+  const p1 = step(P0, A2, t2), p2 = step(p1, A3, t3), p3 = step(p2, TOOL, t4);
+  setLine('#l1', P0, p1); setLine('#l2', p1, p2); setLine('#l3', p2, p3);
+  const gap = 3 + 9 * g / 180, nx = Math.sin(t4), ny = Math.cos(t4);      // jaws open with the gripper angle
+  const j = k => [[p3[0] + k * gap * nx, p3[1] + k * gap * ny], step([p3[0] + k * gap * nx, p3[1] + k * gap * ny], 2.2, t4)];
+  setLine('#jw1', ...j(1)); setLine('#jw2', ...j(-1));
+  [['#c0', P0], ['#c1', p1], ['#c2', p2]].forEach(([id, p]) => { $(id).setAttribute('cx', p[0]); $(id).setAttribute('cy', p[1]); });
+  $('#l1').classList.toggle('unknown', !seen[1]); $('#l2').classList.toggle('unknown', !seen[2]); $('#l3').classList.toggle('unknown', !seen[3]);
+  $('#g-base').setAttribute('transform', `rotate(${b - 90} 20 20)`);
+  $('#g-roll').setAttribute('transform', `rotate(${wr - 90} 20 20)`);
+  const o = 3 + 7 * g / 180; $('#g-j1').setAttribute('x1', 20 - o); $('#g-j1').setAttribute('x2', 20 - o); $('#g-j2').setAttribute('x1', 20 + o); $('#g-j2').setAttribute('x2', 20 + o);
+  $('#t-base').textContent = seen[0] ? Math.round(b) + '°' : '-';
+  $('#t-roll').textContent = seen[4] ? Math.round(wr) + '°' : '-';
+  $('#t-grip').textContent = seen[5] ? Math.round(g) + '°' : '-';
+}
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.1, (now - last) / 1000); last = now;
+  const a = st && st.arm, goal = a && (a.target || (a.state && a.state.angle));
+  const rate = Math.max(20, (a && a.state && a.state.speed) || 20) * 1.1 * dt;   // the arm only reports when a move ends, so glide at its speed
+  for (let i = 0; i < 6; i++) {
+    const g = goal ? goal[i] : null;
+    if (g == null) continue;
+    if (!seen[i]) { seen[i] = true; vis[i] = g; continue; }
+    const d = g - vis[i];
+    vis[i] += Math.abs(d) <= rate ? d : Math.sign(d) * rate;
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+
+/* ---------- ask ---------- */
+function answer(cls, verdict, say, meta) {
+  const box = $('#answer'); box.className = 'answer'; void box.offsetWidth; box.className = 'answer ' + cls;
+  $('#verdict').textContent = verdict; $('#say').textContent = say || ''; $('#meta').textContent = meta || '';
+}
+$('#ask-form').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const q = $('#q').value.trim();
+  if (!q || asking) return;
+  asking = true; lock(); answer('thinking', 'thinking', q);
+  try {
+    const r = await api('/api/ask', {question: q});
+    const online = st && st.arm.online;
+    answer(r.answer, r.answer.toUpperCase(), r.say, `${r.model} · ${r.seconds}s` + (online ? '' : ' · arm offline, no gesture'));
+    const li = document.createElement('li'), sp = document.createElement('span'), bd = document.createElement('b');
+    sp.textContent = q; sp.dir = 'auto'; bd.textContent = r.answer.toUpperCase(); bd.className = r.answer; li.append(sp, bd);
+    $('#history').prepend(li); while ($('#history').children.length > 5) $('#history').lastChild.remove();
+    $('#q').value = '';
+    if (online) await cmd('/api/gesture', {name: r.answer}).catch(() => {});
+  } catch (e) { answer('error', 'no answer', e.message); }
+  finally { asking = false; lock(); $('#q').focus(); }
+});
+
+/* ---------- buttons, keys ---------- */
+document.querySelectorAll('[data-gesture]').forEach(b => b.addEventListener('click', () => cmd('/api/gesture', {name: b.dataset.gesture}).catch(() => {})));
+$('#home').addEventListener('click', () => cmd('/api/home').catch(() => {}));
+$('#set-home').addEventListener('click', () => cmd('/api/home/save').then(() => toast('Home pose saved')).catch(() => {}));
+$('#release').addEventListener('click', () => cmd('/api/release').catch(() => {}));
+const sp = $('#speed'); fill(sp);
+sp.addEventListener('input', () => { dragging = 'speed'; fill(sp); $('#speed-val').textContent = sp.value + '°/s'; });
+sp.addEventListener('change', () => { dragging = -1; cmd('/api/speed', {v: +sp.value}).catch(() => sync()); });
+addEventListener('keydown', e => {
+  if (e.target.matches('input') || e.metaKey || e.ctrlKey || e.altKey || $('#home').disabled) return;
+  const k = e.key.toLowerCase();
+  if (k === 'y') cmd('/api/gesture', {name: 'yes'}).catch(() => {});
+  else if (k === 'n') cmd('/api/gesture', {name: 'no'}).catch(() => {});
+  else if (k === 'h') cmd('/api/home').catch(() => {});
+});
+
+async function poll() {
+  try { apply(await api('/api/status')); }
+  catch (e) {
+    pill($('#pill-arm'), 'off', 'app server stopped');
+    const b = $('#banner'); b.textContent = 'The app server is not running. Start it again with: python3 server.py'; b.classList.add('show');
+  }
+  setTimeout(poll, 350);
+}
+poll();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
