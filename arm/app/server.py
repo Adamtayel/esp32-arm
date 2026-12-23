@@ -17,6 +17,8 @@ What it does:
     the base
   * /api/ask sends a yes/no question to a model running on this machine
     (Ollama) and returns its answer, which the page turns into a gesture
+  * /api/transcribe turns a microphone recording into text with Whisper, also
+    on this machine (optional: needs openai-whisper and ffmpeg)
 
 HTTP API (JSON in, JSON out):
   GET  /api/status
@@ -28,14 +30,20 @@ HTTP API (JSON in, JSON out):
   POST /api/speed     {"v": 5-180}
   POST /api/gesture   {"name": "yes" | "no"}
   POST /api/ask       {"question": "...", "act": false}   act=true also gestures
+  POST /api/transcribe?lang=auto|ar|en    body = the recording, Content-Type audio/*
 """
 
 import argparse
 import copy
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -55,6 +63,9 @@ DEFAULTS = {
         "no": {"joint": 0, "amplitude": 30, "repeats": 2, "speed": 70},
     },
     "ai": {"url": "http://localhost:11434", "model": ""},   # "" = pick automatically
+    # Whisper model for the microphone: base (fastest), small, medium (best Arabic).
+    # language: "" = detect, or "ar" / "en" to force one.
+    "speech": {"model": "medium", "language": ""},
 }
 
 
@@ -340,6 +351,113 @@ class LocalAI:
 
 
 # --------------------------------------------------------------------------
+# speech to text
+# --------------------------------------------------------------------------
+
+class SpeechError(Exception):
+    pass
+
+
+MAX_AUDIO = 12 * 1024 * 1024        # bytes; a minute of browser audio is well under 1 MB
+
+
+class Speech:
+    """Microphone recording -> text, with Whisper running on this machine.
+
+    Optional. It needs `openai-whisper` importable by the Python that runs this
+    file, `ffmpeg`, and a model already in ~/.cache/whisper. It never downloads
+    anything by itself: with no model on disk it reports why and stays off, and
+    the rest of the app works as before.
+    """
+
+    LANGS = {"": None, "auto": None, "ar": "ar", "en": "en"}
+
+    def __init__(self, cfg, enabled=True):
+        self.name = cfg.get("model", "medium")
+        self.default_lang = cfg.get("language", "")
+        self.state = "loading" if enabled else "off"       # loading | ready | unavailable | off
+        self.error = "" if enabled else "turned off (--no-speech)"
+        self.model = None
+        self.np = None
+        self.ffmpeg = None
+        self.lock = threading.Lock()                        # one transcription at a time
+
+    def start(self):
+        if self.state == "loading":
+            threading.Thread(target=self._load, daemon=True).start()
+
+    def _fail(self, msg):
+        self.state, self.error = "unavailable", msg
+
+    def _load(self):
+        try:
+            import numpy
+            import whisper
+        except Exception as e:                  # noqa: BLE001 - missing or broken install, same outcome
+            return self._fail("Whisper is not installed for this Python (pip install openai-whisper): %s" % e)
+        self.ffmpeg = shutil.which("ffmpeg") or next(
+            (f for f in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg") if os.path.exists(f)), None)
+        if not self.ffmpeg:
+            return self._fail("ffmpeg was not found (brew install ffmpeg)")
+        cache = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "whisper" / (self.name + ".pt")
+        if not cache.exists():
+            return self._fail("the Whisper model '%s' is not on this machine yet. With internet, run once: "
+                              "python3 -c \"import whisper; whisper.load_model('%s')\"" % (self.name, self.name))
+        try:
+            self.model = whisper.load_model(self.name)
+        except Exception as e:                  # noqa: BLE001
+            return self._fail("could not load the Whisper model '%s': %s" % (self.name, e))
+        self.np = numpy
+        self.state, self.error = "ready", ""
+
+    def transcribe(self, data, lang=""):
+        if self.state != "ready":
+            raise SpeechError(self.error or "the speech model is still loading, try again in a few seconds")
+        lang = (lang or self.default_lang or "").lower()
+        if lang not in self.LANGS:
+            raise BadRequest("lang must be auto, ar or en")
+        np = self.np
+        # Browsers record webm/opus or mp4/aac. ffmpeg turns either into what
+        # Whisper wants: 16 kHz, mono, raw 16-bit samples. A real file, not a
+        # pipe, because mp4 cannot be read from a pipe.
+        with tempfile.NamedTemporaryFile(suffix=".audio") as f:
+            f.write(data)
+            f.flush()
+            try:
+                dec = subprocess.run([self.ffmpeg, "-nostdin", "-loglevel", "error", "-i", f.name,
+                                      "-f", "s16le", "-ac", "1", "-ar", "16000", "pipe:1"],
+                                     capture_output=True, timeout=60)
+            except subprocess.TimeoutExpired:
+                raise BadRequest("the recording took too long to decode") from None
+        if dec.returncode or not dec.stdout:
+            why = (dec.stderr.decode(errors="replace").strip().splitlines() or ["no audio in it"])[-1]
+            raise BadRequest("could not read the recording: %s" % why[:200])
+        audio = np.frombuffer(dec.stdout, np.int16).astype(np.float32) / 32768.0
+        seconds = len(audio) / 16000
+        if seconds < 0.4:
+            raise BadRequest("the recording is too short")
+        if seconds > 60:
+            raise BadRequest("the recording is longer than a minute")
+        out = {"text": "", "language": "", "audio_seconds": round(seconds, 1), "seconds": 0.0, "model": self.name}
+        # Whisper invents a sentence when it is given silence, so do not ask it.
+        if float(np.sqrt(np.mean(audio ** 2))) < 0.002:
+            return out
+        t0 = time.time()
+        with self.lock:
+            r = self.model.transcribe(audio, language=self.LANGS[lang], fp16=False, temperature=0,
+                                      condition_on_previous_text=False)
+        out["seconds"] = round(time.time() - t0, 1)
+        out["language"] = r.get("language", "")
+        segs = r.get("segments") or []
+        if any(sg.get("no_speech_prob", 0) < 0.6 for sg in segs):      # same reason: drop "no speech" guesses
+            out["text"] = r["text"].strip()
+        return out
+
+    def snapshot(self):
+        return {"state": self.state, "model": self.name, "error": self.error}
+
+
+# --------------------------------------------------------------------------
 # web server
 # --------------------------------------------------------------------------
 
@@ -356,6 +474,7 @@ def number(body, key, lo, hi, kind=float):
 class Handler(BaseHTTPRequestHandler):
     ctl = None      # set in main()
     ai = None
+    speech = None
     server_version = "ArmStudio/1.0"
 
     def log_message(self, fmt, *args):      # one quiet line per API call that changes something
@@ -373,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _status(self):
         c = self.ctl
-        return {"arm": c.snapshot(), "ai": self.ai.snapshot(), "joints": JOINTS,
+        return {"arm": c.snapshot(), "ai": self.ai.snapshot(), "speech": self.speech.snapshot(), "joints": JOINTS,
                 "home": c.cfg["home"], "gestures": c.cfg["gestures"]}
 
     def do_GET(self):
@@ -385,10 +504,30 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "not found"})
 
+    def _transcribe(self, ctype):
+        if not ctype.startswith("audio/"):
+            return self._send(415, {"error": "send the recording as the body, Content-Type audio/*"})
+        n = int(self.headers.get("Content-Length") or 0)
+        if not 0 < n <= MAX_AUDIO:
+            return self._send(413, {"error": "the recording is empty or too large"})
+        data = self.rfile.read(n)
+        lang = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("lang", [""])[0]
+        try:
+            out = self.speech.transcribe(data, lang)
+        except BadRequest as e:
+            return self._send(400, {"error": str(e)})
+        except SpeechError as e:
+            return self._send(503, {"error": str(e)})
+        self._send(200, out)
+
     def do_POST(self):
-        # Only JSON bodies: a web page from another site cannot send those
-        # without a preflight we never answer, so it cannot move the arm.
-        if "application/json" not in (self.headers.get("Content-Type") or ""):
+        ctype = self.headers.get("Content-Type") or ""
+        if self.path.split("?", 1)[0] == "/api/transcribe":
+            return self._transcribe(ctype)
+        # Only JSON bodies (or audio, above): a web page from another site
+        # cannot send those without a preflight we never answer, so it cannot
+        # move the arm.
+        if "application/json" not in ctype:
             return self._send(415, {"error": "send JSON (Content-Type: application/json)"})
         try:
             raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -465,6 +604,7 @@ def main():
     p.add_argument("--lan", action="store_true", help="listen on every interface, not only this machine")
     p.add_argument("--sim", action="store_true", help="simulated arm, no hardware needed")
     p.add_argument("--arm", action="append", metavar="URL", help="arm address (repeatable), overrides the config")
+    p.add_argument("--no-speech", action="store_true", help="do not load the speech-to-text model")
     p.add_argument("--config", type=Path, default=HERE / "app_config.json")
     args = p.parse_args()
 
@@ -472,6 +612,8 @@ def main():
     arm = SimArm() if args.sim else HttpArm(args.arm or cfg["arm_urls"])
     Handler.ctl = Controller(arm, cfg, args.config)
     Handler.ai = LocalAI(cfg["ai"])
+    Handler.speech = Speech(cfg["speech"], enabled=not args.no_speech)
+    Handler.speech.start()
     threading.Thread(target=monitor, args=(Handler.ctl, Handler.ai), daemon=True).start()
 
     host = "0.0.0.0" if args.lan else "127.0.0.1"

@@ -2,13 +2,15 @@
 """End-to-end test: fake arm <- HTTP -> server.py <- HTTP -> this script.
 
     python3 test_app.py            # arm tests only
-    python3 test_app.py --ai       # also asks the local model two questions
+    python3 test_app.py --ai       # also asks the local model three questions
+    python3 test_app.py --speech   # also transcribes speech (macOS: uses `say` and ffmpeg)
 
 Starts both processes itself on free ports, prints PASS/FAIL per check, exits
 non-zero if anything failed. Home is saved to a temp config, never to yours.
 """
 
 import json
+import shutil
 import socket
 import subprocess
 import sys
@@ -40,6 +42,15 @@ def call(base, path, body=None, timeout=200):
         return e.code, json.loads(e.read().decode() or "{}")
 
 
+def post_audio(base, data, ctype, query=""):
+    req = urllib.request.Request(base + "/api/transcribe" + query, data=data, headers={"Content-Type": ctype})
+    try:
+        with opener.open(req, timeout=200) as r:
+            return r.status, json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode() or "{}")
+
+
 def check(name, ok, detail=""):
     print("%s  %s%s" % ("PASS" if ok else "FAIL", name, ("   " + str(detail)) if detail else ""))
     if not ok:
@@ -64,7 +75,8 @@ def main():
         subprocess.Popen([sys.executable, str(HERE / "fake_arm.py"), "--port", str(arm_port), "--scale", "0.05"],
                          stdout=subprocess.DEVNULL),
         subprocess.Popen([sys.executable, str(HERE / "server.py"), "--port", str(app_port), "--arm", arm,
-                          "--config", str(cfg)], stdout=subprocess.DEVNULL),
+                          "--config", str(cfg)] + ([] if "--speech" in sys.argv else ["--no-speech"]),
+                         stdout=subprocess.DEVNULL),
     ]
     try:
         wait_up(arm, "/state")
@@ -150,6 +162,39 @@ def main():
         except urllib.error.HTTPError as e:
             code = e.code
         check("security: non-JSON POST is refused", code == 415)
+
+        # ---- microphone endpoint
+        code, r = post_audio(app, b"x" * 2000, "text/plain")
+        check("speech: non-audio upload is refused", code == 415, r.get("error"))
+        if "--speech" not in sys.argv:
+            code, r = post_audio(app, b"x" * 2000, "audio/webm")
+            check("speech: off gives 503, not a crash", code == 503 and st["speech"]["state"] == "off", r.get("error"))
+        else:
+            for _ in range(120):
+                _, st = call(app, "/api/status")
+                if st["speech"]["state"] != "loading":
+                    break
+                time.sleep(0.5)
+            check("speech: model loaded", st["speech"]["state"] == "ready", st["speech"])
+            tmp = Path(tempfile.mkdtemp())
+            ff = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+            subprocess.run(["say", "-v", "Samantha", "-o", str(tmp / "en.aiff"), "Are you a nice robot?"], check=True)
+            subprocess.run([ff, "-nostdin", "-loglevel", "error", "-y", "-i", str(tmp / "en.aiff"),
+                            "-c:a", "libopus", str(tmp / "en.webm")], check=True)       # what Chrome records
+            subprocess.run([ff, "-nostdin", "-loglevel", "error", "-y", "-i", str(tmp / "en.aiff"),
+                            "-c:a", "aac", str(tmp / "en.m4a")], check=True)            # what Safari records
+            subprocess.run([ff, "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+                            "-t", "2", "-c:a", "libopus", str(tmp / "quiet.webm")], check=True)
+            code, r = post_audio(app, (tmp / "en.webm").read_bytes(), "audio/webm;codecs=opus", "?lang=en")
+            check("speech: webm clip -> text", code == 200 and "nice robot" in r.get("text", "").lower(), r)
+            code, r = post_audio(app, (tmp / "en.m4a").read_bytes(), "audio/mp4")
+            check("speech: mp4 clip, language detected", code == 200 and r.get("language") == "en" and "robot" in r.get("text", "").lower(), r)
+            code, r = post_audio(app, (tmp / "quiet.webm").read_bytes(), "audio/webm")
+            check("speech: silence gives empty text, no invented words", code == 200 and r.get("text") == "", r)
+            code, r = post_audio(app, b"this is not audio at all" * 100, "audio/webm")
+            check("speech: garbage is refused", code == 400, r.get("error"))
+            code, r = post_audio(app, (tmp / "en.webm").read_bytes(), "audio/webm", "?lang=fr")
+            check("speech: unknown language is refused", code == 400, r.get("error"))
 
         # ---- arm goes away
         procs[0].terminate()

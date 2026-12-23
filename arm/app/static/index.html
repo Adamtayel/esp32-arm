@@ -87,6 +87,21 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-radius:5px;padding
 #history b{font:600 11px var(--mono);padding:2px 7px;border-radius:6px;flex:none}
 #history b.yes{color:var(--yes);background:rgba(61,220,151,.12)}#history b.no{color:var(--no);background:rgba(255,93,108,.12)}
 
+/* microphone */
+.btn.mic{width:48px;padding:0;flex:none;transition:box-shadow .08s,background .15s,border-color .15s}
+.btn.mic svg{width:20px;height:20px}
+.btn.mic.rec{background:rgba(255,93,108,.16);border-color:var(--no);color:var(--no);
+  box-shadow:0 0 0 calc(2px + 11px*var(--lvl,0)) rgba(255,93,108,.22)}
+.btn.mic.work{color:var(--acc2);border-color:rgba(255,138,61,.5)}
+.btn.mic.work svg{animation:blink .9s infinite}
+.voice{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:13px;color:var(--mute)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;background:#0c1015}
+.seg button{border:0;background:transparent;padding:5px 11px;cursor:pointer;color:var(--mute);font-size:13px}
+.seg button.on{background:#232b35;color:var(--text)}
+.voice label{display:flex;align-items:center;gap:6px;cursor:pointer}
+.voice input{accent-color:var(--acc)}
+#mic-note{margin-left:auto;font:12px var(--mono)}
+
 /* stage */
 .stage svg#side{display:block;width:100%;height:auto;border-radius:12px;border:1px solid var(--line);background:#0b0f14}
 .ground{stroke:#2a333e;stroke-width:2}
@@ -146,6 +161,7 @@ input[type=range]:focus-visible{box-shadow:0 0 0 3px rgba(255,138,61,.3)}
     <div class="pills">
       <div class="pill" id="pill-arm"><i></i><b>Arm</b><em>connecting</em></div>
       <div class="pill" id="pill-ai"><i></i><b>Local AI</b><em>checking</em></div>
+      <div class="pill" id="pill-voice"><i></i><b>Voice</b><em>checking</em></div>
     </div>
   </header>
 
@@ -156,8 +172,19 @@ input[type=range]:focus-visible{box-shadow:0 0 0 3px rgba(255,138,61,.3)}
       <h2>Ask the arm <small>it nods for yes, shakes for no</small></h2>
       <form id="ask-form" autocomplete="off">
         <input id="q" dir="auto" placeholder="Ask a yes/no question   هو انت حلو؟" maxlength="300">
+        <button type="button" class="btn mic" id="mic" disabled aria-label="Speak your question">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
+        </button>
         <button class="btn primary" id="ask-btn">Ask</button>
       </form>
+      <div class="voice">
+        <div class="seg" id="lang" aria-label="Language you will speak">
+          <button type="button" data-lang="auto">Auto</button><button type="button" data-lang="ar">عربي</button><button type="button" data-lang="en">English</button>
+        </div>
+        <label><input type="checkbox" id="auto-ask"> Ask as soon as I stop talking</label>
+        <span id="mic-note"></span>
+      </div>
       <div class="answer" id="answer">
         <div class="verdict" id="verdict">?</div>
         <p class="say" id="say" dir="auto">The answer shows up here.</p>
@@ -219,6 +246,7 @@ let st = null;            // last /api/status
 let pending = 0;          // commands this page is waiting on
 let dragging = -1;        // slider the user is holding
 let asking = false;
+let rec = null, micState = 'idle';   // microphone: idle | rec | work
 const vis = [90, 90, 90, 90, 90, 90];     // angles the preview is showing right now
 const seen = [false, false, false, false, false, false];
 const sliders = [];
@@ -263,6 +291,9 @@ function lock() {
   const off = !a || !a.online || !!a.busy || pending > 0;
   document.querySelectorAll('[data-arm]').forEach(e => e.disabled = off);
   $('#ask-btn').disabled = asking || !(st && st.ai.online);
+  const voice = st && st.speech, ready = voice && voice.state === 'ready';
+  $('#mic').disabled = micState === 'work' || (!ready && micState !== 'rec');
+  $('#mic').title = ready ? 'Speak your question (M). Click again to stop.' : voice ? (voice.error || 'The voice model is loading') : '';
 }
 
 function pill(el, cls, text) { el.className = 'pill ' + cls; el.querySelector('em').textContent = text; }
@@ -276,6 +307,10 @@ function apply(d) {
   else if (a.mode === 'sim') pill($('#pill-arm'), 'sim', 'simulation');
   else pill($('#pill-arm'), 'on', (a.url || '').replace('http://', ''));
   pill($('#pill-ai'), d.ai.online ? 'on' : 'off', d.ai.online ? (d.ai.model || 'no model') : 'offline');
+  const v = d.speech;
+  pill($('#pill-voice'), v.state === 'ready' ? 'on' : v.state === 'loading' ? 'busy' : 'off',
+       v.state === 'ready' ? 'whisper ' + v.model : v.state === 'loading' ? 'loading' : 'off');
+  $('#pill-voice').title = v.error || '';
 
   const b = $('#banner');
   if (!a.online) {
@@ -366,6 +401,79 @@ $('#ask-form').addEventListener('submit', async ev => {
   finally { asking = false; lock(); $('#q').focus(); }
 });
 
+/* ---------- microphone: record, send to /api/transcribe, write the text in the box ---------- */
+let lang = localStorage.getItem('arm.lang') || 'auto';
+const autoAsk = $('#auto-ask');
+autoAsk.checked = localStorage.getItem('arm.autoAsk') === '1';
+autoAsk.addEventListener('change', () => localStorage.setItem('arm.autoAsk', autoAsk.checked ? '1' : '0'));
+function setLang(l) {
+  lang = l; localStorage.setItem('arm.lang', l);
+  document.querySelectorAll('#lang button').forEach(b => b.classList.toggle('on', b.dataset.lang === l));
+}
+document.querySelectorAll('#lang button').forEach(b => b.addEventListener('click', () => setLang(b.dataset.lang)));
+setLang(['auto', 'ar', 'en'].includes(lang) ? lang : 'auto');
+
+function setMic(state, note) {
+  micState = state;
+  $('#mic').classList.toggle('rec', state === 'rec'); $('#mic').classList.toggle('work', state === 'work');
+  if (note !== undefined) $('#mic-note').textContent = note;
+  lock();
+}
+
+async function micStart() {
+  if (!navigator.mediaDevices || !window.MediaRecorder)
+    return toast('The microphone only works when this page is opened at http://localhost (browsers block it elsewhere).');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}}); }
+  catch (e) { return toast('The microphone is blocked. Allow it for this page, then try again.'); }
+  const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(m => MediaRecorder.isTypeSupported(m));
+  const recorder = new MediaRecorder(stream, mime ? {mimeType: mime} : undefined), chunks = [];
+  recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
+  recorder.onstop = () => heard(new Blob(chunks, {type: recorder.mimeType || mime || 'audio/webm'}));
+  const ctx = new (window.AudioContext || window.webkitAudioContext)(), an = ctx.createAnalyser();
+  an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
+  ctx.resume();                                           // some browsers start it paused
+  const buf = new Float32Array(an.fftSize), t0 = performance.now();
+  let level = 0, floor = 1, lastVoice = 0, spoke = false;
+  // Stops by itself: 1.3 s of quiet after speech, 7 s if nobody spoke, 20 s at most. A click stops it too.
+  const timer = setInterval(() => {
+    an.getFloatTimeDomainData(buf);
+    let sum = 0; for (const x of buf) sum += x * x;
+    level = .75 * level + .25 * Math.sqrt(sum / buf.length);
+    floor = Math.min(floor * 1.003 + 1e-5, level);        // room noise: follows the quietest moments
+    const now = performance.now(), secs = (now - t0) / 1000;
+    $('#mic').style.setProperty('--lvl', Math.min(1, level * 10));
+    if (secs > .35 && level > Math.max(.012, floor * 3)) { spoke = true; lastVoice = now; }
+    $('#mic-note').textContent = (spoke ? 'listening ' : 'speak now ') + Math.floor(secs) + 's';
+    if ((spoke && now - lastVoice > 1300) || (!spoke && secs > 7) || secs > 20) micStop();
+  }, 60);
+  rec = {stream, recorder, ctx, timer};
+  recorder.start();
+  setMic('rec', 'speak now');
+}
+
+function micStop() {
+  if (!rec) return;
+  const r = rec; rec = null;
+  clearInterval(r.timer); setMic('work', 'writing');
+  r.recorder.stop(); r.stream.getTracks().forEach(t => t.stop()); r.ctx.close();
+}
+
+async function heard(blob) {
+  try {
+    if (blob.size < 600) throw new Error('Nothing was recorded.');
+    const r = await fetch('/api/transcribe?lang=' + lang, {method: 'POST', headers: {'Content-Type': blob.type || 'audio/webm'}, body: blob});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    if (!d.text) throw new Error('I did not catch that. Try again, a bit closer to the microphone.');
+    $('#q').value = d.text;
+    setMic('idle', `${d.language} · ${d.seconds}s`);
+    if (autoAsk.checked) $('#ask-form').requestSubmit(); else $('#q').focus();
+  } catch (e) { setMic('idle', ''); toast(e.message); }
+}
+const micToggle = () => micState === 'rec' ? micStop() : micState === 'idle' && !$('#mic').disabled && micStart();
+$('#mic').addEventListener('click', micToggle);
+
 /* ---------- buttons, keys ---------- */
 document.querySelectorAll('[data-gesture]').forEach(b => b.addEventListener('click', () => cmd('/api/gesture', {name: b.dataset.gesture}).catch(() => {})));
 $('#home').addEventListener('click', () => cmd('/api/home').catch(() => {}));
@@ -375,8 +483,10 @@ const sp = $('#speed'); fill(sp);
 sp.addEventListener('input', () => { dragging = 'speed'; fill(sp); $('#speed-val').textContent = sp.value + '°/s'; });
 sp.addEventListener('change', () => { dragging = -1; cmd('/api/speed', {v: +sp.value}).catch(() => sync()); });
 addEventListener('keydown', e => {
-  if (e.target.matches('input') || e.metaKey || e.ctrlKey || e.altKey || $('#home').disabled) return;
+  if (e.target.matches('input') || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
+  if (k === 'm') return micToggle();
+  if ($('#home').disabled) return;
   if (k === 'y') cmd('/api/gesture', {name: 'yes'}).catch(() => {});
   else if (k === 'n') cmd('/api/gesture', {name: 'no'}).catch(() => {});
   else if (k === 'h') cmd('/api/home').catch(() => {});

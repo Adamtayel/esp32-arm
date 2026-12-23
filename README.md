@@ -8,6 +8,7 @@ or shaking.
  browser  <-- HTTP -->  Arm Studio (laptop)  <-- HTTP over WiFi -->  ESP32 (arm)
                              |
                              +-- HTTP -->  Ollama (a model on the same laptop)
+                             +-- Whisper (speech to text, in the same process)
 ```
 
 Nothing here needs the internet once it is set up. That matters, because the
@@ -18,7 +19,7 @@ laptop is usually joined to the arm's own WiFi network, which has none.
 | Path | What it is |
 |---|---|
 | `arm/main.py` | Firmware. WiFi, a small HTTP API, eased servo motion. Runs at boot. |
-| `arm/app/server.py` | Arm Studio, the app. Python 3 standard library only. |
+| `arm/app/server.py` | Arm Studio, the app. Python 3 standard library only (the microphone is an optional extra). |
 | `arm/app/static/index.html` | The app's page (one file, no CDN, works offline). |
 | `arm/app/armlink.py` | The link to the arm, real (`HttpArm`) and simulated (`SimArm`). |
 | `arm/app/fake_arm.py`, `test_app.py` | A fake arm on HTTP and an end-to-end test. |
@@ -115,6 +116,8 @@ The page has:
 - **Ask the arm.** Type a yes/no question. A model running on the laptop
   decides, the page shows YES or NO with a short reply, and the arm nods or
   shakes.
+- **Microphone** (the button next to Ask, or key `M`). Say the question in
+  Arabic or English and it is written in the box. See below.
 - **Nod / Shake** buttons (keys `Y` and `N`) for the gestures on their own.
 - **Home** (key `H`), **Set as Home** (the pose the arm is in right now
   becomes Home, saved in `app_config.json`), and **Release**.
@@ -149,6 +152,39 @@ is always one of the two. To force a model: `{"ai": {"model": "llama3:latest"}}`
 in `app_config.json`. If Ollama is not running the page says so and the
 gesture buttons still work.
 
+### The microphone
+
+Click the microphone, speak, and stop talking: the recording ends by itself
+after 1.3 seconds of quiet (or click again), and the text appears in the
+question box. Tick "Ask as soon as I stop talking" to send it straight away,
+so one click and one sentence make the arm answer.
+
+The speech is turned into text on the laptop by
+[Whisper](https://github.com/openai/whisper), so it also works with no
+internet. It is optional and needs three things, all checked at startup:
+
+- `pip install openai-whisper` in the Python that runs `server.py`
+- `ffmpeg` (`brew install ffmpeg`)
+- a Whisper model already in `~/.cache/whisper`. The app never downloads one
+  by itself. To fetch one, with internet, once:
+  `python3 -c "import whisper; whisper.load_model('medium')"`
+
+If any is missing, the Voice pill says "off", its tooltip says why, and the
+rest of the app works as before.
+
+Which model: measured on this laptop (Apple M4, CPU) with a 1.5 second
+Arabic clip, `base` took 0.4 s and got it wrong, `small` took 1.1 s and got
+it nearly right, `medium` took about 2 to 3.5 s and got it right. English
+was right with all three. The default is `medium`; change it with
+`{"speech": {"model": "small"}}` in `app_config.json`. The **Auto / عربي /
+English** switch picks the language; naming it is faster and safer than
+Auto on short sentences.
+
+Two limits. Browsers only allow the microphone on `http://localhost`, so it
+does not work from a phone that opened the page with `--lan`. And the test
+clips were synthetic voices: **it has not been tried with a real voice in a
+noisy room yet.**
+
 ### App API
 
 JSON in, JSON out. Every reply also carries the full status.
@@ -164,6 +200,7 @@ JSON in, JSON out. Every reply also carries the full status.
 | `POST /api/speed` | `{"v": 5-180}` |
 | `POST /api/gesture` | `{"name": "yes" or "no"}` |
 | `POST /api/ask` | `{"question": "...", "act": true}` (`act` also runs the gesture) |
+| `POST /api/transcribe?lang=auto\|ar\|en` | the recording itself, `Content-Type: audio/webm` or `audio/mp4`; replies `{"text": "...", "language": "ar"}` |
 
 ```bash
 curl -s -H 'Content-Type: application/json' -d '{"question":"Are you a nice robot?","act":true}' http://localhost:8000/api/ask
@@ -176,16 +213,19 @@ The arm does one thing at a time. A command sent while it is moving gets
 
 ```bash
 cd arm/app
-python3 test_app.py          # 23 checks against a fake arm
-python3 test_app.py --ai     # plus 4 that ask the local model
+python3 test_app.py            # 25 checks against a fake arm
+python3 test_app.py --ai       # plus 4 that ask the local model
+python3 test_app.py --speech   # plus 5 that transcribe speech (macOS: uses `say`)
 ```
 
 The test starts a fake arm and the app on free ports and checks the exact
 requests the arm receives for each gesture, the Home logic, input limits,
 the busy rule and what happens when the arm disappears.
 
-Result on 2026-12-23: 27 of 27 passed, with `llama3:latest` answering in
-about 1 second once loaded (about 5 seconds for the first question).
+Result on 2026-12-23: 34 of 34 passed with both flags, with `llama3:latest`
+answering in about 1 second once loaded (about 6 seconds for the first
+question). The microphone button was also exercised in a browser with a
+synthetic Arabic clip fed in place of the microphone.
 **Not tested yet: the app against the real arm.** The firmware routes it uses
 were exercised on the real arm from a phone.
 
