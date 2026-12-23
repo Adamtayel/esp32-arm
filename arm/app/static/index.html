@@ -301,7 +301,8 @@ function sync() {                                  // sliders and labels follow 
       if (ang != null && pending === 0) { sliders[i].value = ang; fill(sliders[i]); }
     }
   }
-  if (s && dragging !== 'speed' && !st.arm.busy) {      // a gesture borrows the speed for a moment, do not show that $('#speed').value = s.speed; fill($('#speed')); $('#speed-val').textContent = s.speed + '°/s'; }
+  // a gesture borrows the speed for a moment: do not show that
+  if (s && dragging !== 'speed' && !st.arm.busy) { $('#speed').value = s.speed; fill($('#speed')); $('#speed-val').textContent = s.speed + '°/s'; }
 }
 
 /* ---------- preview: Azzaz servo map, lengths in cm (a2 12, a3 9), drawn at 7.5 px per cm ---------- */
